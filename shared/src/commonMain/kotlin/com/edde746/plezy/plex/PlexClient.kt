@@ -48,6 +48,12 @@ import com.edde746.plezy.model.PlaybackExtras
 import com.edde746.plezy.model.ServerCapabilities
 import com.edde746.plezy.model.SpecialsOrdering
 import com.edde746.plezy.model.ServerId
+import com.edde746.plezy.playback.session.SubtitleDownloadOutcome
+import com.edde746.plezy.playback.tracks.FoundSubtitle
+import com.edde746.plezy.playback.tracks.PlexSubtitleDownloader
+import com.edde746.plezy.playback.tracks.SourceSwitchOutcome
+import com.edde746.plezy.playback.tracks.SubtitleSearchBackend
+import com.edde746.plezy.playback.tracks.SubtitleSearchVideo
 import com.edde746.plezy.servers.childScope
 import com.edde746.plezy.servers.withContextReleasingUntaken
 import io.ktor.client.HttpClient
@@ -153,7 +159,7 @@ class PlexClient internal constructor(
     private val requests: CoroutineContext = EmptyCoroutineContext,
     private val mapping: CoroutineContext = EmptyCoroutineContext,
     providers: PlexMediaProviders = PlexMediaProviders(),
-) : PlexServerClient, MediaDeletionPermission {
+) : PlexServerClient, MediaDeletionPermission, SubtitleSearchBackend {
     @Volatile
     private var state = PlexClientState(config, profileScopeId, providers, Any())
 
@@ -247,6 +253,20 @@ class PlexClient internal constructor(
 
     override val capabilities: ServerCapabilities
         get() = ServerCapabilities.PLEX.copy(videoTranscoding = transcoderVideo ?: true)
+
+    override suspend fun findSubtitles(video: SubtitleSearchVideo, language: String, title: String?): List<FoundSubtitle> =
+        searchSubtitles(video.item.id, language, title)
+
+    override suspend fun downloadFoundSubtitle(
+        video: SubtitleSearchVideo,
+        found: FoundSubtitle,
+        isCurrent: () -> Boolean,
+        switchToSource: suspend (sourceStreamId: Int) -> SourceSwitchOutcome,
+    ): SubtitleDownloadOutcome {
+        val result = found as? PlexSubtitleSearchResult ?: error("not a Plex search result")
+        val language = result.languageCode ?: result.language ?: "en"
+        return PlexSubtitleDownloader(this).downloadAndApply(video.item.id, result, language, video.existingSourceIds, video.position, isCurrent, switchToSource)
+    }
 
     override val streamHeaders: Map<String, String> get() = config.headers
 

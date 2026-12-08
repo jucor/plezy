@@ -414,6 +414,14 @@ internal class JellyfinBrowse(
      */
     private suspend fun fetchItem(id: String, cacheWrites: CoroutineScope): MediaItem? = itemFlight.run(id) { fetchItemOnce(id, cacheWrites) }
 
+    /** [id]'s detail row straight from the server, written where playback reads it; unlike [fetchItem], any failure throws. */
+    suspend fun fetchItemRow(id: String): JsonObject {
+        val endpoint = itemEndpoint(id)
+        val data = core.get(endpoint, listOf("Fields" to JellyfinCore.DETAIL_FIELDS)).throwIfError().obj ?: error("no row for item $id")
+        itemWrites.withLock { writeCache(endpoint, data) }
+        return data
+    }
+
     /** [fetchItem], but a cached detail row younger than [PLAYBACK_METADATA_CACHE_FRESHNESS] skips the round trip. */
     suspend fun fetchItemFreshCacheFirst(id: String): MediaItem? {
         try {
