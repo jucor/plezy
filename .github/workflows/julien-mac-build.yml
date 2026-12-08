@@ -1,0 +1,49 @@
+name: Julien's Mac build
+
+# Fork only, never part of an upstream pull request: builds this branch's macOS app for Apple silicon, signed ad hoc
+# by the project, as an artifact to re-sign on Julien's Mac. Steps as build.yml's build-macos, which only runs from main.
+on:
+  push:
+    branches: [julien-build]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-macos:
+    name: Build macOS (arm64)
+    runs-on: xcode-27
+    env:
+      PLEZY_ANDROID: "false"
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: 27.0.0+35
+      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+      - name: Fit the Gradle heaps to the runner
+        run: |
+          mkdir -p ~/.gradle
+          printf '%s\n' 'org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8' 'kotlin.daemon.jvmargs=-Xmx2g' \
+            'org.gradle.workers.max=1' >> ~/.gradle/gradle.properties
+      - name: Generate the Xcode project
+        run: |
+          xcodegen=$(tools/install_xcodegen.sh "$RUNNER_TEMP")
+          cd apple && "$xcodegen" generate
+      - name: Build macOS
+        run: |
+          xcodebuild -project apple/Plezy.xcodeproj -scheme Plezy-macOS -configuration Release \
+            -destination "generic/platform=macOS" -derivedDataPath apple/build/dd \
+            -clonedSourcePackagesDirPath apple/build/spm ARCHS=arm64 build
+      - name: Zip the app
+        run: ditto -c -k --keepParent apple/build/dd/Build/Products/Release/Plezy.app Plezy-macOS.zip
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: Plezy-macOS-${{ github.sha }}
+          path: Plezy-macOS.zip
+          retention-days: 14
