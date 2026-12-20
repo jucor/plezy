@@ -27,6 +27,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.io.files.SystemFileSystem
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -94,7 +95,7 @@ private class SearchingBackend(
 
 /** The subtitle search goes through the server's [SubtitleSearchBackend], for the file playing. */
 class SubtitleSearchSessionTest {
-    private fun TestScope.offered(backend: SessionBackend, item: MediaItem = movie()) = with(SessionRig(this, backend)) {
+    private fun TestScope.offered(backend: SessionBackend, item: MediaItem = movie()) = rig(backend) {
         play(item)
         open(600.0)
         session.info.value.subtitleSearch
@@ -115,6 +116,18 @@ class SubtitleSearchSessionTest {
             outcome.await()
         }
 
+    /** [block] on a [SessionRig] over [backend], whose sidecar files go once it ends. */
+    private inline fun <T> TestScope.rig(backend: SessionBackend, block: SessionRig.() -> T): T = with(SessionRig(this, backend)) {
+        try {
+            block()
+        } finally {
+            if (SystemFileSystem.exists(subtitleDirectory)) {
+                SystemFileSystem.list(subtitleDirectory).forEach { SystemFileSystem.delete(it) }
+                SystemFileSystem.delete(subtitleDirectory)
+            }
+        }
+    }
+
     private fun PlaybackInitializationOptions.subtitleRow() = (preferredSubtitleTrack as? SubtitlePreference.Track)?.sourceStreamId
 
     @Test
@@ -128,7 +141,7 @@ class SubtitleSearchSessionTest {
     @Test
     fun aSearchAndItsDownloadAskTheServerForThePlayingVersionThenReloadWithTheRowItFound() = runTest {
         val backend = SearchingBackend()
-        with(SessionRig(this, backend)) {
+        rig(backend) {
             subtitleServer = { respond("1\n00:00:01,000 --> 00:00:02,000\nBonjour\n") }
             play(movie())
             open(600.0)
@@ -138,7 +151,7 @@ class SubtitleSearchSessionTest {
             assertEquals(12, backend.initializations.last().subtitleRow(), "the row the server found")
         }
         val stacked = SearchingBackend(timeline = MediaPartTimeline.fromParts(listOf(MediaPart("part-1", durationMs = 300_000), MediaPart("part-2", durationMs = 300_000)), currentIndex = 1))
-        with(SessionRig(this, stacked)) {
+        rig(stacked) {
             play(movie())
             open(300.0)
             assertEquals(listOf(SubtitleSearchHit("k1", "Movie.fr.srt", "Providers")), session.searchSubtitles("fr", null))
@@ -152,7 +165,7 @@ class SubtitleSearchSessionTest {
             // A server that renumbers lists the new file first.
             val renumbered = { downloaded: Boolean -> if (downloaded) listOf(sidecarRow(11, "fr"), english.copy(id = 12)) else listOf(english) }
             val backend = if (keepsIds) SearchingBackend() else SearchingBackend(keepsIds = false, foundId = 11, rows = renumbered)
-            with(SessionRig(this, backend)) {
+            rig(backend) {
                 subtitleServer = { respond("", HttpStatusCode.NotFound) }
                 engine.fileTracks = listOf(track(1, TrackKind.SUBTITLE, "en", codec = "subrip"))
                 play(movie())
@@ -172,7 +185,7 @@ class SubtitleSearchSessionTest {
         for (case in listOf("a version opened", "a version opening", "the next part")) {
             val answer = CompletableDeferred<Unit>()
             val backend = SearchingBackend(keepsIds = false, answer = answer, timeline = if (case == "the next part") MediaPartTimeline.fromParts(parts) else null)
-            with(SessionRig(this, backend)) {
+            rig(backend) {
                 play(movie())
                 open(600.0)
                 val during = {
@@ -202,7 +215,7 @@ class SubtitleSearchSessionTest {
         val parts = listOf(MediaPart("part-1", durationMs = 300_000), MediaPart("part-2", durationMs = 300_000))
         for (case in listOf("4K listed first", "a download just finished", "the next part")) {
             val backend = SearchingBackend(keepsIds = false, timeline = if (case == "the next part") MediaPartTimeline.fromParts(parts) else null)
-            with(SessionRig(this, backend)) {
+            rig(backend) {
                 subtitleServer = { respond("1\n00:00:01,000 --> 00:00:02,000\nBonjour\n") }
                 play(movie())
                 open(600.0)
@@ -226,7 +239,7 @@ class SubtitleSearchSessionTest {
     fun aQualitySwitchDuringTheWaitKeepsTheFileAndTakesTheDownload() = runTest {
         val answer = CompletableDeferred<Unit>()
         val backend = SearchingBackend(keepsIds = false, answer = answer)
-        with(SessionRig(this, backend)) {
+        rig(backend) {
             play(movie())
             open(600.0)
             val outcome = download(this, answer, during = {
@@ -244,7 +257,7 @@ class SubtitleSearchSessionTest {
     fun aDownloadThatLandsWhileTheNextEpisodeLoadsLeavesItAlone() = runTest {
         val answer = CompletableDeferred<Unit>()
         val backend = SearchingBackend(answer = answer)
-        with(SessionRig(this, backend)) {
+        rig(backend) {
             backend.episodes = listOf(episode("e1", 1, BackendKind.PLEX), episode("e2", 2, BackendKind.PLEX))
             play(backend.episodes!!.first())
             open(600.0)
@@ -269,7 +282,7 @@ class SubtitleSearchSessionTest {
                 if (downloaded) listOf(sidecarRow(11, "de"), sidecarRow(12, "en"), sidecarRow(13, "fr")) else listOf(sidecarRow(11, "en"), sidecarRow(12, "fr"))
             }
             val backend = SearchingBackend(keepsIds = keepsIds, foundId = 11, rows = renumbered)
-            with(SessionRig(this, backend)) {
+            rig(backend) {
                 subtitleServer = { respond("1\n00:00:01,000 --> 00:00:02,000\nHi\n") }
                 play(movie()) { it.copy(audioStreamId = 2, qualityPreset = TranscodeQualityPreset.P720_2MBPS) }
                 open(600.0)
@@ -301,7 +314,7 @@ class SubtitleSearchSessionTest {
     fun afterADownloadThatRenumberedEveryStreamTheAudioPlayingKeepsItsPlaceAmongIdenticalRows() = runTest {
         val dub = MediaAudioTrack(id = 1, codec = "aac", languageCode = "en", channels = 2, selected = false, isDefault = true)
         val backend = SearchingBackend(keepsIds = false, audio = listOf(dub, dub.copy(id = 2, selected = true, isDefault = false)))
-        with(SessionRig(this, backend)) {
+        rig(backend) {
             subtitleServer = { respond("1\n00:00:01,000 --> 00:00:02,000\nBonjour\n") }
             backend.episodes = listOf(episode("e1", 1, BackendKind.PLEX), episode("e2", 2, BackendKind.PLEX))
             play(backend.episodes!!.first())
@@ -328,7 +341,7 @@ class SubtitleSearchSessionTest {
                 if (downloaded) listOf(sidecarRow(11, "fr").copy(title = "fr new"), sidecarRow(12, "en"), sidecarRow(13, "fr")) else listOf(sidecarRow(11, "en"), sidecarRow(12, "fr"))
             }
             val backend = SearchingBackend(keepsIds = false, foundId = 11, renumbered = mapOf(11 to 12, 12 to 13), rows = rows)
-            with(SessionRig(this, backend)) {
+            rig(backend) {
                 val oldFrench = CompletableDeferred<Unit>()
                 subtitleServer = { request ->
                     if (late && request.url.encodedPath == "/sub/13") oldFrench.await()
