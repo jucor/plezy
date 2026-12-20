@@ -239,6 +239,7 @@ class PlayerStore(
     private var searchMessage: String? = null
     /** The result downloading: one at a time. */
     private var downloadingSubtitle: String? = null
+    private var subtitleDownload: Job? = null
     /** The search running: a newer one cancels it, so its answer never replaces the session's later results. */
     private var searchJob: Job? = null
     private var searchDebounce: Job? = null
@@ -1602,7 +1603,7 @@ class PlayerStore(
     private fun downloadSubtitle(key: String) = update {
         if (downloadingSubtitle != null) return@update
         downloadingSubtitle = key
-        scope.launch {
+        subtitleDownload = scope.launch {
             val outcome = try {
                 session.downloadSubtitle(key)
             } catch (e: CancellationException) {
@@ -1626,6 +1627,16 @@ class PlayerStore(
                 }
             }
         }
+    }
+
+    /**
+     * Closing the sheet gives up its download, unreported: applied later, it would reload the video over a subtitle
+     * picked since. The server may still keep the file.
+     */
+    private fun dropSubtitleDownload() {
+        if (downloadingSubtitle == null || menu == PlayerMenu.SUBTITLE_SEARCH) return
+        subtitleDownload?.cancel()
+        downloadingSubtitle = null
     }
 
     /** The file info page loads each time it opens: every version's info, or why there is none. */
@@ -3006,6 +3017,7 @@ class PlayerStore(
      */
     private inline fun update(block: () -> Unit) {
         block()
+        dropSubtitleDownload()
         syncChrome()
         evaluateSkip()
         evaluateUpNext()
