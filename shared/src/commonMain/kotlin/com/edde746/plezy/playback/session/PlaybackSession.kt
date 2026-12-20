@@ -74,6 +74,7 @@ import com.edde746.plezy.playback.tracks.TrackManager
 import com.edde746.plezy.playback.tracks.TrackPlayer
 import com.edde746.plezy.playback.tracks.TrackType
 import com.edde746.plezy.playback.tracks.engineTrackId
+import com.edde746.plezy.playback.tracks.findSourceTrackForIntent
 import com.edde746.plezy.playback.tracks.findSourceTrackForNativeSubtitle
 import com.edde746.plezy.playback.tracks.sourceTrackId
 import com.edde746.plezy.playback.tracks.toNativeAudioTrack
@@ -102,8 +103,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.roundToLong
 import kotlin.random.Random
@@ -1225,7 +1228,7 @@ class PlaybackSession(
             subtitleSearchVideo(playing),
             found,
             isCurrent = { current?.item?.globalKey == playing.item.globalKey && !closed && (keepsIds || current?.result?.let(::playingFile) == playingFile(playing.result)) },
-            switchToSource = { id, renumbered -> switchSubtitleSource(id, keepsIds, renumbered) },
+            switchToSource = { id, renumbered -> switchToDownloadedSubtitle(id, keepsIds, renumbered) },
         )
     }
 
@@ -1243,6 +1246,32 @@ class PlaybackSession(
         position = { currentItemSeconds().seconds },
         part = playingFile(playing.result).second,
     )
+
+    /**
+     * [switchSubtitleSource] to the downloaded row [id], applied once the viewer sees it ([shownSubtitleSource]): the
+     * reload opens even when its sidecar fails to load or the engine refuses the track. Still unseen at the track
+     * selection's own deadline, it isn't applied, and the subtitle shown before comes back; where the server renumbered
+     * the streams ([keepsIds] false), it is found by its path when it was a file, else by what it is.
+     */
+    private suspend fun switchToDownloadedSubtitle(id: Int, keepsIds: Boolean, renumbered: Map<Int, Int>): SourceSwitchOutcome {
+        val before = current ?: return SourceSwitchOutcome.UNAVAILABLE
+        val previousId = shownSubtitleSource(before)
+        val previous = previousId?.let { PlaybackSubtitleResolver.preferredTrackForSource(before.result.mediaInfo, it) }
+        val outcome = switchSubtitleSource(id, keepsIds, renumbered)
+        val playing = current
+        if (outcome != SourceSwitchOutcome.APPLIED || playing == null) return outcome
+        val picked = subtitlePreference
+        // Another pick or file meanwhile is the viewer's choice now.
+        fun superseded() = closed || current !== playing || subtitlePreference !== picked
+        withTimeoutOrNull(SUBTITLE_SHOWN_DEADLINE) { trackPlayer.tracks.first { superseded() || shownSubtitleSource(playing) == id } }
+        if (superseded()) return SourceSwitchOutcome.SUPERSEDED
+        if (shownSubtitleSource(playing) == id) return outcome
+        Log.w(TAG) { "the downloaded subtitle $id never showed; back to the one before" }
+        val rows = playing.result.mediaInfo?.subtitleTracks.orEmpty().filter { it.id != id }
+        val back = if (keepsIds) previousId else previousId?.let { renumbered[it] } ?: PreferredSubtitle.intentOf(previous)?.let { findSourceTrackForIntent(it, rows)?.id }
+        switchSourceSubtitle(back?.let { SourceSubtitleChoice.Source(it) } ?: SourceSubtitleChoice.Off)
+        return SourceSwitchOutcome.FAILED
+    }
 
     /**
      * A reload under way to another item leaves the download unapplied: the next item has none of this one's streams.
@@ -2236,6 +2265,9 @@ class PlaybackSession(
 
         /** Trackers hear the position once it moved this much. */
         const val TRACKED_POSITION_STEP_MILLIS = 1000L
+
+        /** How long a downloaded subtitle has to show: the track selection's last deadline ([TrackManager]). */
+        private val SUBTITLE_SHOWN_DEADLINE = 30.seconds
 
         fun millis(seconds: Double): Long = if (seconds.isFinite() && seconds > 0) (seconds * 1000).roundToLong() else 0
 
