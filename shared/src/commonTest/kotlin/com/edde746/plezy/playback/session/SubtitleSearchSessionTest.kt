@@ -162,20 +162,36 @@ class SubtitleSearchSessionTest {
     @Test
     fun aDownloadThatNeverShowsIsNotAppliedAndTheSubtitleShownBeforeComesBack() = runTest {
         for (keepsIds in listOf(true, false)) {
-            // A server that renumbers lists the new file first.
-            val renumbered = { downloaded: Boolean -> if (downloaded) listOf(sidecarRow(11, "fr"), english.copy(id = 12)) else listOf(english) }
-            val backend = if (keepsIds) SearchingBackend() else SearchingBackend(keepsIds = false, foundId = 11, rows = renumbered)
+            // Two English rows alike, the second shown; a server that renumbers lists the new file first.
+            val rows = { downloaded: Boolean ->
+                when {
+                    keepsIds -> listOfNotNull(english, english.copy(id = 12), sidecarRow(13, "fr").takeIf { downloaded })
+                    downloaded -> listOf(sidecarRow(11, "fr"), english.copy(id = 12), english.copy(id = 13))
+                    else -> listOf(english, english.copy(id = 12))
+                }
+            }
+            val backend = SearchingBackend(keepsIds = keepsIds, foundId = if (keepsIds) 13 else 11, rows = rows)
             rig(backend) {
                 subtitleServer = { respond("", HttpStatusCode.NotFound) }
-                engine.fileTracks = listOf(track(1, TrackKind.SUBTITLE, "en", codec = "subrip"))
+                engine.fileTracks = listOf(track(1, TrackKind.SUBTITLE, "en", codec = "subrip"), track(2, TrackKind.SUBTITLE, "en", codec = "subrip"))
                 play(movie())
                 open(600.0)
-                session.selectSourceTrack(TrackKind.SUBTITLE, 11)
+                session.selectSourceTrack(TrackKind.SUBTITLE, 12)
                 idle()
                 val case = "ids kept: $keepsIds"
                 assertEquals(SubtitleDownloadOutcome.NOT_APPLIED, download(this), "$case: its sidecar never loaded")
-                assertEquals(1L, engine.state.tracks.singleOrNull { it.selected }?.id, "$case: the English shown before")
+                assertEquals(2L, engine.state.tracks.singleOrNull { it.selected }?.id, "$case: the second English shown before")
             }
+        }
+    }
+
+    @Test
+    fun aTranscodeTakesADownloadedFileOnlyOnceItsSidecarLoads() = runTest {
+        rig(SearchingBackend()) {
+            subtitleServer = { respond("", HttpStatusCode.NotFound) }
+            play(movie()) { it.copy(qualityPreset = TranscodeQualityPreset.P720_2MBPS) }
+            open(600.0)
+            assertEquals(SubtitleDownloadOutcome.NOT_APPLIED, download(this), "a file is a sidecar on a transcode, not burned in")
         }
     }
 
@@ -240,6 +256,7 @@ class SubtitleSearchSessionTest {
         val answer = CompletableDeferred<Unit>()
         val backend = SearchingBackend(keepsIds = false, answer = answer)
         rig(backend) {
+            subtitleServer = { respond("1\n00:00:01,000 --> 00:00:02,000\nBonjour\n") }
             play(movie())
             open(600.0)
             val outcome = download(this, answer, during = {

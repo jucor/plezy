@@ -24,6 +24,7 @@ import com.edde746.plezy.model.MediaKind
 import com.edde746.plezy.model.MediaMarker
 import com.edde746.plezy.model.MediaVersionPreference
 import com.edde746.plezy.model.ServerId
+import com.edde746.plezy.model.findSourceTrackForIntent
 import com.edde746.plezy.model.formatEpisodeCode
 import com.edde746.plezy.model.formatEpisodeLabel
 import com.edde746.plezy.playback.PlaybackFailure
@@ -74,7 +75,6 @@ import com.edde746.plezy.playback.tracks.TrackManager
 import com.edde746.plezy.playback.tracks.TrackPlayer
 import com.edde746.plezy.playback.tracks.TrackType
 import com.edde746.plezy.playback.tracks.engineTrackId
-import com.edde746.plezy.playback.tracks.findSourceTrackForIntent
 import com.edde746.plezy.playback.tracks.findSourceTrackForNativeSubtitle
 import com.edde746.plezy.playback.tracks.sourceTrackId
 import com.edde746.plezy.playback.tracks.toNativeAudioTrack
@@ -1264,12 +1264,21 @@ class PlaybackSession(
         val picked = subtitlePreference
         // Another pick or file meanwhile is the viewer's choice now.
         fun superseded() = closed || current !== playing || subtitlePreference !== picked
-        withTimeoutOrNull(SUBTITLE_SHOWN_DEADLINE) { trackPlayer.tracks.first { superseded() || shownSubtitleSource(playing) == id } }
+        // Burned in, it is in the picture as the file opens. A file is a sidecar even on a transcode: it shows once the
+        // engine lists it for this load, not in the track list of the file before.
+        val burned = playing.result.isTranscoding && playing.result.subtitleSidecars.none { it.sourceStreamId == id }
+        fun shown() = (burned || mutableEngineState.value.loadId == file?.loadId) && shownSubtitleSource(playing, recorded = burned) == id
+        withTimeoutOrNull(SUBTITLE_SHOWN_DEADLINE) { trackPlayer.tracks.first { superseded() || shown() } }
         if (superseded()) return SourceSwitchOutcome.SUPERSEDED
-        if (shownSubtitleSource(playing) == id) return outcome
+        if (shown()) return outcome
         Log.w(TAG) { "the downloaded subtitle $id never showed; back to the one before" }
         val rows = playing.result.mediaInfo?.subtitleTracks.orEmpty().filter { it.id != id }
-        val back = if (keepsIds) previousId else previousId?.let { renumbered[it] } ?: PreferredSubtitle.intentOf(previous)?.let { findSourceTrackForIntent(it, rows)?.id }
+        // Rows alike tie on what they are; the rescan keeps each kind's order (files, embedded), so the previous row's
+        // place among its kind settles the tie, as the audio's does.
+        val rowsBefore = before.result.mediaInfo?.subtitleTracks.orEmpty()
+        val kind = rowsBefore.firstOrNull { it.id == previousId }?.isExternalFile
+        val samePlace = rows.filter { it.isExternalFile == kind }.getOrNull(rowsBefore.filter { it.isExternalFile == kind }.indexOfFirst { it.id == previousId })
+        val back = if (keepsIds) previousId else previousId?.let { renumbered[it] } ?: PreferredSubtitle.intentOf(previous)?.let { findSourceTrackForIntent(it.copy(sourceStreamId = samePlace?.id), rows)?.id }
         switchSourceSubtitle(back?.let { SourceSubtitleChoice.Source(it) } ?: SourceSubtitleChoice.Off)
         return SourceSwitchOutcome.FAILED
     }
@@ -1450,9 +1459,12 @@ class PlaybackSession(
         }
     }
 
-    /** The server stream the viewer sees as the subtitle: burned in or a sidecar on a transcode, else the engine's. */
-    private fun shownSubtitleSource(playing: Playing): Int? {
-        if (playing.result.isTranscoding) return playing.subtitleSourceId
+    /**
+     * The server stream the viewer sees as the subtitle: [recorded] (by default on a transcode, burned in or a sidecar)
+     * the one the session picked, else the engine's.
+     */
+    private fun shownSubtitleSource(playing: Playing, recorded: Boolean = playing.result.isTranscoding): Int? {
+        if (recorded) return playing.subtitleSourceId
         val tracks = trackPlayer.tracks.value
         val selected = tracks.selectedSubtitle?.takeIf { it.id != NativeSubtitleTrack.OFF.id } ?: return null
         return findSourceTrackForNativeSubtitle(selected, playing.result.mediaInfo?.subtitleTracks.orEmpty(), tracks.subtitle)?.id
