@@ -17,11 +17,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The three jobs whose sample film wasn't scanned in the run before this one.
+        # The iPhone alone, with its own steps: the other platforms' shots are in the runs before this one.
         include:
+          - { platform: iOS, when: { name: before, ref: 8e1746964d3a4e6a874b290db328efaf7032ae51 } }
           - { platform: iOS, when: { name: after, ref: 3f3491bab84620b0e15e7e07e29d412bf7231353 } }
-          - { platform: tvOS, when: { name: after, ref: 3f3491bab84620b0e15e7e07e29d412bf7231353 } }
-          - { platform: macOS, when: { name: before, ref: 8e1746964d3a4e6a874b290db328efaf7032ae51 } }
     env:
       PLEZY_ANDROID: "false"
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
@@ -73,7 +72,7 @@ jobs:
         run: |
           set -uo pipefail
           case "${{ matrix.platform }}" in
-            iOS) devices=("platform=iOS Simulator,OS=27.2,name=iPhone 18 Pro" "platform=iOS Simulator,OS=27.2,name=iPad Pro 13-inch (M5)"); sign=(CODE_SIGNING_ALLOWED=NO) ;;
+            iOS) devices=("platform=iOS Simulator,OS=27.2,name=iPhone 18 Pro"); sign=(CODE_SIGNING_ALLOWED=NO) ;;
             tvOS) devices=("platform=tvOS Simulator,OS=27.2,name=Apple TV 4K (4th generation) (at 1080p)"); sign=(CODE_SIGNING_ALLOWED=NO) ;;
             macOS) devices=("platform=macOS,arch=arm64"); sign=(CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=) ;;
           esac
@@ -85,7 +84,7 @@ jobs:
             for try in 1 2; do
               r="$RUNNER_TEMP/r$n-$try.xcresult"
               xcodebuild "${common[@]}" -destination "$device" "${sign[@]}" -resultBundlePath "$r" \
-                -only-testing:"Plezy-${{ matrix.platform }}-UITests/PlayerSheetsTests/testSubtitleSearchShots" test-without-building && ok=1
+                -only-testing:"Plezy-${{ matrix.platform }}-UITests/PlayerSheetsTests/testPhoneSearchShots" test-without-building && ok=1
               xcrun xcresulttool export attachments --path "$r" --output-path "$RUNNER_TEMP/out/device$n-try$try" || true
               [ $ok = 1 ] && break
             done
