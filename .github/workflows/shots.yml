@@ -1,0 +1,100 @@
+name: Subtitle search screenshots
+
+# Fork only: shoots the player's subtitle menu and search sheet before and after edde746/plezy#3348, on the Apple
+# platforms, with upstream's own UI test helpers over a throwaway Jellyfin (stand/).
+on:
+  push:
+    branches: [pr3348-shots]
+
+permissions:
+  contents: read
+
+jobs:
+  shots:
+    name: ${{ matrix.platform }} ${{ matrix.when.name }}
+    runs-on: xcode-27
+    timeout-minutes: 110
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [iOS, tvOS, macOS]
+        when:
+          - { name: before, ref: 4d3773d0ab5bea3e369cea877bff151d9ae909a1 }
+          - { name: after, ref: a59d256762ff518a3130f0df3c927ee8fdd682e2 }
+    env:
+      PLEZY_ANDROID: "false"
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: ci
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: jucor/plezy
+          ref: ${{ matrix.when.ref }}
+          path: plezy
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: "27"
+      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+      - name: Fit the Gradle heaps to the runner
+        run: |
+          mkdir -p ~/.gradle
+          printf '%s\n' 'org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8' 'kotlin.daemon.jvmargs=-Xmx2g' >> ~/.gradle/gradle.properties
+      - name: Throwaway Jellyfin with a sample film
+        run: |
+          set -euo pipefail
+          which ffmpeg || brew install --quiet ffmpeg
+          mkdir -p "$RUNNER_TEMP/jf/media" && cd "$RUNNER_TEMP/jf"
+          bash "$GITHUB_WORKSPACE/ci/stand/media.sh" "$PWD/media"
+          curl -fsSL https://repo.jellyfin.org/files/server/macos/stable/v12.4/arm64/jellyfin_12.4-arm64.tar.xz -o jf.tar.xz \
+            || curl -fsSL https://repo.jellyfin.org/files/server/macos/latest-stable/arm64/jellyfin_12.4-arm64.tar.xz -o jf.tar.xz
+          tar xJf jf.tar.xz
+          bin=$(find "$PWD" -type f -name jellyfin -perm +111 | head -1); echo "$bin"
+          (cd "$(dirname "$bin")" && nohup ./jellyfin --datadir "$RUNNER_TEMP/jf/data" --cachedir "$RUNNER_TEMP/jf/cache" \
+            --nowebclient --ffmpeg "$(which ffmpeg)" > "$RUNNER_TEMP/jf/server.log" 2>&1 &)
+          nohup python3 -I "$GITHUB_WORKSPACE/ci/stand/proxy.py" 28097 8096 > proxy.log 2>&1 &
+          python3 -I "$GITHUB_WORKSPACE/ci/stand/setup.py" 28097 "$PWD/media" || { tail -50 server.log; exit 1; }
+      - name: Generate the Xcode project
+        run: |
+          python3 -I ci/stand/add_test.py plezy/apple/PlezyUITests/Shared/PlayerSheetsTests.swift
+          cd plezy && xcodegen=$(tools/install_xcodegen.sh "$RUNNER_TEMP")
+          cd apple && "$xcodegen" generate
+      - name: Build and shoot
+        working-directory: plezy/apple
+        env:
+          TEST_RUNNER_PLEZY_SERVER: jellyfin=shots:shots@http://127.0.0.1:28097
+          TEST_RUNNER_PLEZY_PLAY: jellyfin:Sintel
+          TEST_RUNNER_PLEZY_MUTE: "1"
+        run: |
+          set -uo pipefail
+          case "${{ matrix.platform }}" in
+            iOS) devices=("platform=iOS Simulator,OS=27.2,name=iPhone 18 Pro" "platform=iOS Simulator,OS=27.2,name=iPad Pro 13-inch (M5)"); sign=(CODE_SIGNING_ALLOWED=NO) ;;
+            tvOS) devices=("platform=tvOS Simulator,OS=27.2,name=Apple TV 4K (4th generation) (at 1080p)"); sign=(CODE_SIGNING_ALLOWED=NO) ;;
+            macOS) devices=("platform=macOS,arch=arm64"); sign=(CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=) ;;
+          esac
+          common=(-project Plezy.xcodeproj -scheme "Plezy-${{ matrix.platform }}" -configuration Debug -derivedDataPath "$RUNNER_TEMP/dd")
+          xcodebuild "${common[@]}" -destination "${devices[0]}" "${sign[@]}" build-for-testing || exit 1
+          mkdir -p "$RUNNER_TEMP/out"; bad=0; n=0
+          for device in "${devices[@]}"; do
+            n=$((n + 1)); ok=0
+            for try in 1 2; do
+              r="$RUNNER_TEMP/r$n-$try.xcresult"
+              xcodebuild "${common[@]}" -destination "$device" "${sign[@]}" -resultBundlePath "$r" \
+                -only-testing:"Plezy-${{ matrix.platform }}-UITests/PlayerSheetsTests/testSubtitleSearchShots" test-without-building && ok=1
+              xcrun xcresulttool export attachments --path "$r" --output-path "$RUNNER_TEMP/out/device$n-try$try" || true
+              [ $ok = 1 ] && break
+            done
+            [ $ok = 1 ] || bad=1
+          done
+          cp "$RUNNER_TEMP/jf/proxy.log" "$RUNNER_TEMP/out/"
+          exit $bad
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: shots-${{ matrix.platform }}-${{ matrix.when.name }}
+          path: ${{ runner.temp }}/out
+          retention-days: 14
