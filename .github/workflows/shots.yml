@@ -19,8 +19,8 @@ jobs:
       matrix:
         platform: [iOS, tvOS, macOS]
         when:
-          - { name: before, ref: 4d3773d0ab5bea3e369cea877bff151d9ae909a1 }
-          - { name: after, ref: a59d256762ff518a3130f0df3c927ee8fdd682e2 }
+          - { name: before, ref: 8e1746964d3a4e6a874b290db328efaf7032ae51 }
+          - { name: after, ref: 3f3491bab84620b0e15e7e07e29d412bf7231353 }
     env:
       PLEZY_ANDROID: "false"
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
