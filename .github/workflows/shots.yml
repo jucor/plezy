@@ -17,10 +17,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [iOS, tvOS, macOS]
-        when:
-          - { name: before, ref: 8e1746964d3a4e6a874b290db328efaf7032ae51 }
-          - { name: after, ref: 3f3491bab84620b0e15e7e07e29d412bf7231353 }
+        # The three jobs whose sample film wasn't scanned in the run before this one.
+        include:
+          - { platform: iOS, when: { name: after, ref: 3f3491bab84620b0e15e7e07e29d412bf7231353 } }
+          - { platform: tvOS, when: { name: after, ref: 3f3491bab84620b0e15e7e07e29d412bf7231353 } }
+          - { platform: macOS, when: { name: before, ref: 8e1746964d3a4e6a874b290db328efaf7032ae51 } }
     env:
       PLEZY_ANDROID: "false"
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
